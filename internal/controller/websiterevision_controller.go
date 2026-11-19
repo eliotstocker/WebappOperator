@@ -190,6 +190,7 @@ func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, 
 					DisablePolling:      !revision.Spec.Injection.IsVersionPollingEnabled(),
 					PollIntervalSeconds: revision.Spec.Injection.GetPollIntervalSeconds(),
 					Security:            website.Spec.Security,
+					BotPage:             website.Spec.BotPage,
 				}
 				r.Router.SetWebsiteRoutes(website.Spec.Hostnames, target)
 			}
