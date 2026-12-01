@@ -1,3 +1,17 @@
+# [1.2.0](https://github.com/eliotstocker/WebappOperator/compare/v1.1.0...v1.2.0) (2026-12-01)
+
+
+### Bug Fixes
+
+* **deps:** bump klauspost/compress and x/net for govulncheck ([a77b41e](https://github.com/eliotstocker/WebappOperator/commit/a77b41e8ad8bd81923eb4bd3963d3e411c92c586))
+* **headlamp:** point package main to main.js ([f789c01](https://github.com/eliotstocker/WebappOperator/commit/f789c0160197680a7219f0fddd89eaa78a2c17c4))
+
+
+### Features
+
+* add configurable HTTP security headers ([2690eab](https://github.com/eliotstocker/WebappOperator/commit/2690eabab54caf35a5f79621a3e0ff26740b9fe8))
+* **headlamp:** add webapp plugin ([e53d27d](https://github.com/eliotstocker/WebappOperator/commit/e53d27d2a1cf7e945213d962060a7d8ba8df9ccc))
+
 # [1.1.0](https://github.com/eliotstocker/WebappOperator/compare/v1.0.1...v1.1.0) (2026-10-06)
 
 
