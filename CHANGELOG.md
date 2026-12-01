@@ -1,3 +1,11 @@
+# [1.3.0](https://github.com/eliotstocker/WebappOperator/compare/v1.2.0...v1.3.0) (2026-12-01)
+
+
+### Features
+
+* add configurable bot HTML page ([6b027ba](https://github.com/eliotstocker/WebappOperator/commit/6b027ba8db9c0ff23c744953b20273d5b8584a7e))
+* **bots:** fetch crawler-user-agents dataset at build time ([f3a461d](https://github.com/eliotstocker/WebappOperator/commit/f3a461d2b70a432f883e0b75cea28d859936759e))
+
 # [1.2.0](https://github.com/eliotstocker/WebappOperator/compare/v1.1.0...v1.2.0) (2026-12-01)
 
 
