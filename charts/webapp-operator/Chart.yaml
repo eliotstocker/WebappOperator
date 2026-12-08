@@ -12,6 +12,7 @@ keywords:
   - oci
   - gitops
 home: https://github.com/eliotstocker/webapp-operator
+icon: https://raw.githubusercontent.com/eliotstocker/WebappOperator/main/docs/assets/logo.svg
 sources:
   - https://github.com/eliotstocker/webapp-operator
 maintainers:

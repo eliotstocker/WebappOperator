@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="webapp-operator logo">
+  <title>webapp-operator</title>
+  <!-- Bottom tucked fin (Mint-Teal) -->
+  <polygon points="199.5,334.1 165.8,424.3 248.6,366.3" fill="#10B981" stroke="#10B981" stroke-width="0.8" stroke-linejoin="miter"/>
+  <!-- Center structural fold (Kubernetes Blue) -->
+  <polygon points="466,87.7 149.7,301.8 165.8,424.3 199.5,334.1" fill="#326CE5" stroke="#326CE5" stroke-width="0.8" stroke-linejoin="miter"/>
+  <!-- Lower-right wing (Sunny Amber) -->
+  <polygon points="466,87.7 199.5,334.1 328.7,418.9" fill="#F59E0B" stroke="#F59E0B" stroke-width="0.8" stroke-linejoin="miter"/>
+  <!-- Upper-left wing (Coral-Orange) -->
+  <polygon points="466,87.7 46,235.8 149.7,301.8" fill="#FF5733" stroke="#FF5733" stroke-width="0.8" stroke-linejoin="miter"/>
+  <!-- Minimalist browser window dots -->
+  <circle cx="170.4" cy="246.7" r="14.5" fill="#FFFFFF"/>
+  <circle cx="201.9" cy="225.4" r="14.5" fill="#FFFFFF"/>
+  <circle cx="233.3" cy="204.1" r="14.5" fill="#FFFFFF"/>
+</svg>

@@ -1,4 +1,8 @@
-# webapp-operator
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="webapp-operator logo" width="128" />
+</p>
+
+<h1 align="center">webapp-operator</h1>
 
 > **Kinda like GitHub Pages for your Kubernetes cluster.**  
 > An efficient, Kubernetes-native way to run as many single page web apps as your heart desires.

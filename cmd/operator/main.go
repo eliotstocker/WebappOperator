@@ -73,6 +73,8 @@ func main() {
 		os.Exit(0)
 	}
 
+	printBanner(os.Stderr, version.Version)
+
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
 	if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
