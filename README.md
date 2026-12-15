@@ -8,7 +8,7 @@
 > An efficient, Kubernetes-native way to run as many single page web apps as your heart desires.
 
 > **Note on Creation & AI Assistance:**  
-> The idea, problem definition, and architectural direction behind `webapp-operator` were conceived, designed, and guided by human engineers. The underlying implementation, unit/E2E test suites, deployment manifests, and documentation were developed with strong assistance and augmentation from AI.
+> The idea, problem definition, and architectural direction behind `webapp-operator` were conceived, designed, and guided by human engineers. The underlying implementation, unit/E2E test suites, deployment manifests, and documentation were developed with strong assistance and augmentation from AI. All code is reviewed by humans before release.
 
 ---
 
