@@ -2,6 +2,9 @@ package controller
 
 import (
 	"context"
+	"slices"
+	"sort"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -9,7 +12,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	webappv1alpha1 "github.com/eliotstocker/webapp-operator/api/v1alpha1"
 	"github.com/eliotstocker/webapp-operator/internal/cache"
@@ -27,6 +34,7 @@ type WebsiteRevisionReconciler struct {
 	SyncerClient      *syncer.Client
 	Tracker           *syncer.Tracker
 	Router            *server.Router
+	SyncEvents        <-chan event.GenericEvent
 	PodName           string
 	OperatorNamespace string
 	ServiceName       string
@@ -80,24 +88,33 @@ func (r *WebsiteRevisionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	isLeader := r.IsLeader != nil && r.IsLeader()
 
-	// 3. Register cache readiness
-	if isLeader {
+	// 3. Always record local readiness so standby pods retain state if later elected leader
+	if r.Tracker != nil {
 		r.Tracker.RecordReady(revision.Namespace, revision.Name, r.PodName)
-	} else if r.SyncerClient != nil && r.GetLeaderAddress != nil {
+	}
+
+	// 4. Leader-only: Check EndpointSlice active pods vs ready pods and update cluster status
+	if isLeader {
+		return r.reconcileLeaderRollout(ctx, &revision)
+	}
+
+	// 5. Standby/Peer: Notify leader of cached revision and retry during rollout/failover transitions
+	if r.SyncerClient != nil && r.GetLeaderAddress != nil {
 		leaderAddr, err := r.GetLeaderAddress(ctx)
 		if err == nil && leaderAddr != "" {
-			_ = r.SyncerClient.NotifyLeader(ctx, leaderAddr, syncer.SyncRequest{
+			err = r.SyncerClient.NotifyLeader(ctx, leaderAddr, syncer.SyncRequest{
 				PodName:   r.PodName,
 				Namespace: revision.Namespace,
 				Website:   revision.Spec.WebsiteName,
 				Revision:  revision.Name,
 			})
 		}
-	}
-
-	// 4. Leader-only: Check EndpointSlice active pods vs ready pods
-	if isLeader {
-		return r.reconcileLeaderRollout(ctx, &revision)
+		if (err != nil || leaderAddr == "") &&
+			revision.Status.Phase != webappv1alpha1.RevisionPhaseActive &&
+			revision.Status.Phase != webappv1alpha1.RevisionPhaseRetired {
+			logger.V(1).Info("Unable to notify leader of cached revision, will retry", "revision", revision.Name, "error", err)
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		}
 	}
 
 	return ctrl.Result{}, nil
@@ -134,6 +151,7 @@ func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, 
 
 	// Get pods that reported ready for this revision
 	syncedPods := r.Tracker.GetReadyPods(revision.Namespace, revision.Name)
+	sort.Strings(syncedPods)
 	syncedSet := make(map[string]struct{}, len(syncedPods))
 	for _, p := range syncedPods {
 		syncedSet[p] = struct{}{}
@@ -153,15 +171,22 @@ func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, 
 		allSynced = len(syncedPods) > 0
 	}
 
-	revision.Status.ReadyPods = syncedPods
+	desiredPhase := revision.Status.Phase
 	if allSynced {
-		revision.Status.Phase = webappv1alpha1.RevisionPhaseActive
-	} else if len(syncedPods) > 0 {
-		revision.Status.Phase = webappv1alpha1.RevisionPhasePrewarming
+		desiredPhase = webappv1alpha1.RevisionPhaseActive
+	} else if revision.Status.Phase != webappv1alpha1.RevisionPhaseActive &&
+		revision.Status.Phase != webappv1alpha1.RevisionPhaseRetired &&
+		len(syncedPods) > 0 {
+		// Never regress an already-Active or Retired revision during leader failover or scale-up
+		desiredPhase = webappv1alpha1.RevisionPhasePrewarming
 	}
 
-	if err := r.Status().Update(ctx, revision); err != nil && !errors.IsConflict(err) {
-		return ctrl.Result{}, err
+	if revision.Status.Phase != desiredPhase || !slices.Equal(revision.Status.ReadyPods, syncedPods) {
+		revision.Status.Phase = desiredPhase
+		revision.Status.ReadyPods = syncedPods
+		if err := r.Status().Update(ctx, revision); err != nil && !errors.IsConflict(err) {
+			return ctrl.Result{}, err
+		}
 	}
 
 	// If revision is now active, update parent Website status and router
@@ -195,13 +220,25 @@ func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, 
 				r.Router.SetWebsiteRoutes(website.Spec.Hostnames, target)
 			}
 		}
+		return ctrl.Result{}, nil
+	}
+
+	if desiredPhase != webappv1alpha1.RevisionPhaseActive && desiredPhase != webappv1alpha1.RevisionPhaseRetired {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
 	return ctrl.Result{}, nil
 }
 
 func (r *WebsiteRevisionReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	needLeaderElection := false
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&webappv1alpha1.WebsiteRevision{}).
-		Complete(r)
+		WithOptions(ctrlcontroller.Options{
+			NeedLeaderElection: &needLeaderElection,
+		})
+	if r.SyncEvents != nil {
+		b = b.WatchesRawSource(source.Channel(r.SyncEvents, &handler.EnqueueRequestForObject{}))
+	}
+	return b.Complete(r)
 }

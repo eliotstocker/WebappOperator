@@ -48,3 +48,36 @@ func TestTrackerAndClient(t *testing.T) {
 		t.Fatalf("expected 2 pods, got %v", pods)
 	}
 }
+
+func TestTrackerSetOnSync(t *testing.T) {
+	tracker := NewTracker()
+	var got SyncRequest
+	called := make(chan SyncRequest, 1)
+	tracker.SetOnSync(func(req SyncRequest) {
+		called <- req
+	})
+
+	server := httptest.NewServer(tracker)
+	defer server.Close()
+
+	client := NewClient()
+	want := SyncRequest{
+		PodName:   "peer-pod-1",
+		Namespace: "prod",
+		Website:   "my-web",
+		Revision:  "my-web-rev1",
+	}
+	if err := client.NotifyLeader(context.Background(), server.Listener.Addr().String(), want); err != nil {
+		t.Fatalf("NotifyLeader failed: %v", err)
+	}
+
+	select {
+	case got = <-called:
+	default:
+		t.Fatalf("expected SetOnSync callback to be invoked")
+	}
+
+	if got != want {
+		t.Fatalf("expected callback request %+v, got %+v", want, got)
+	}
+}
