@@ -24,6 +24,7 @@ type Tracker struct {
 	mu sync.RWMutex
 	// key: "namespace/revision" -> set of pod names
 	readyPods map[string]map[string]struct{}
+	onSync    func(SyncRequest)
 }
 
 // NewTracker creates a new readiness tracker for the elected leader.
@@ -31,6 +32,14 @@ func NewTracker() *Tracker {
 	return &Tracker{
 		readyPods: make(map[string]map[string]struct{}),
 	}
+}
+
+// SetOnSync registers a callback invoked after a peer pod reports readiness via POST /internal/sync.
+// The elected leader uses this to wake revision rollout reconciliation immediately.
+func (t *Tracker) SetOnSync(fn func(SyncRequest)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.onSync = fn
 }
 
 // RecordReady marks a pod as ready for a specific revision.
@@ -77,6 +86,14 @@ func (t *Tracker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	t.RecordReady(req.Namespace, req.Revision, req.PodName)
+
+	t.mu.RLock()
+	cb := t.onSync
+	t.mu.RUnlock()
+	if cb != nil {
+		cb(req)
+	}
+
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(`{"status":"ok"}`))
 }
@@ -118,4 +135,3 @@ func (c *Client) NotifyLeader(ctx context.Context, leaderAddr string, req SyncRe
 	}
 	return nil
 }
-
