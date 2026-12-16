@@ -99,31 +99,33 @@ func (r *WebsiteRevisionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	// 5. Standby/Peer: Notify leader of cached revision and retry during rollout/failover transitions
-	if r.SyncerClient != nil && r.GetLeaderAddress != nil {
-		leaderAddr, err := r.GetLeaderAddress(ctx)
-		if err == nil && leaderAddr != "" {
-			err = r.SyncerClient.NotifyLeader(ctx, leaderAddr, syncer.SyncRequest{
-				PodName:   r.PodName,
-				Namespace: revision.Namespace,
-				Website:   revision.Spec.WebsiteName,
-				Revision:  revision.Name,
-			})
-		}
-		if (err != nil || leaderAddr == "") &&
-			revision.Status.Phase != webappv1alpha1.RevisionPhaseActive &&
-			revision.Status.Phase != webappv1alpha1.RevisionPhaseRetired {
-			logger.V(1).Info("Unable to notify leader of cached revision, will retry", "revision", revision.Name, "error", err)
-			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
-		}
-	}
-
-	return ctrl.Result{}, nil
+	return r.notifyLeader(ctx, &revision), nil
 }
 
-func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, revision *webappv1alpha1.WebsiteRevision) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
+func (r *WebsiteRevisionReconciler) notifyLeader(ctx context.Context, revision *webappv1alpha1.WebsiteRevision) ctrl.Result {
+	if r.SyncerClient == nil || r.GetLeaderAddress == nil {
+		return ctrl.Result{}
+	}
 
-	// Fetch active gateway pods from EndpointSlices
+	leaderAddr, err := r.GetLeaderAddress(ctx)
+	if err == nil && leaderAddr != "" {
+		err = r.SyncerClient.NotifyLeader(ctx, leaderAddr, syncer.SyncRequest{
+			PodName:   r.PodName,
+			Namespace: revision.Namespace,
+			Website:   revision.Spec.WebsiteName,
+			Revision:  revision.Name,
+		})
+	}
+	if (err != nil || leaderAddr == "") &&
+		revision.Status.Phase != webappv1alpha1.RevisionPhaseActive &&
+		revision.Status.Phase != webappv1alpha1.RevisionPhaseRetired {
+		log.FromContext(ctx).V(1).Info("Unable to notify leader of cached revision, will retry", "revision", revision.Name, "error", err)
+		return ctrl.Result{RequeueAfter: 2 * time.Second}
+	}
+	return ctrl.Result{}
+}
+
+func (r *WebsiteRevisionReconciler) activeGatewayPods(ctx context.Context) map[string]struct{} {
 	activePods := make(map[string]struct{})
 	var epList discoveryv1.EndpointSliceList
 	listOpts := []client.ListOption{
@@ -133,21 +135,29 @@ func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, 
 		listOpts = append(listOpts, client.MatchingLabels{discoveryv1.LabelServiceName: r.ServiceName})
 	}
 
-	if err := r.List(ctx, &epList, listOpts...); err == nil {
-		for _, slice := range epList.Items {
-			for _, ep := range slice.Endpoints {
-				if ep.Conditions.Ready != nil && !*ep.Conditions.Ready {
-					continue
-				}
-				if ep.Conditions.Terminating != nil && *ep.Conditions.Terminating {
-					continue
-				}
-				if ep.TargetRef != nil && ep.TargetRef.Kind == "Pod" {
-					activePods[ep.TargetRef.Name] = struct{}{}
-				}
+	if err := r.List(ctx, &epList, listOpts...); err != nil {
+		return activePods
+	}
+	for _, slice := range epList.Items {
+		for _, ep := range slice.Endpoints {
+			if ep.Conditions.Ready != nil && !*ep.Conditions.Ready {
+				continue
+			}
+			if ep.Conditions.Terminating != nil && *ep.Conditions.Terminating {
+				continue
+			}
+			if ep.TargetRef != nil && ep.TargetRef.Kind == "Pod" {
+				activePods[ep.TargetRef.Name] = struct{}{}
 			}
 		}
 	}
+	return activePods
+}
+
+func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, revision *webappv1alpha1.WebsiteRevision) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+
+	activePods := r.activeGatewayPods(ctx)
 
 	// Get pods that reported ready for this revision
 	syncedPods := r.Tracker.GetReadyPods(revision.Namespace, revision.Name)
@@ -203,20 +213,7 @@ func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, 
 
 			// Immediately update in-memory router routes
 			if r.Router != nil {
-				target := server.RouteTarget{
-					Namespace:           website.Namespace,
-					WebsiteName:         website.Name,
-					RevisionName:        revision.Name,
-					Image:               revision.Spec.Image,
-					Env:                 revision.Spec.Env,
-					InjectionMode:       string(revision.Spec.Injection.Mode),
-					ConfigPath:          revision.Spec.Injection.Path,
-					VersionPath:         revision.Spec.Injection.GetVersionPath(),
-					DisablePolling:      !revision.Spec.Injection.IsVersionPollingEnabled(),
-					PollIntervalSeconds: revision.Spec.Injection.GetPollIntervalSeconds(),
-					Security:            website.Spec.Security,
-					BotPage:             website.Spec.BotPage,
-				}
+				target := newRouteTarget(&website, revision.Name, revision.Spec.Image, revision.Spec.Env, revision.Spec.Injection)
 				r.Router.SetWebsiteRoutes(website.Spec.Hostnames, target)
 			}
 		}

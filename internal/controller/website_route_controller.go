@@ -132,10 +132,14 @@ func buildRouteTarget(ctx context.Context, c client.Reader, website *webappv1alp
 		}
 	}
 
+	return newRouteTarget(website, website.Status.ActiveRevision, image, env, inj)
+}
+
+func newRouteTarget(website *webappv1alpha1.Website, revName, image string, env map[string]string, inj webappv1alpha1.InjectionSpec) server.RouteTarget {
 	return server.RouteTarget{
 		Namespace:           website.Namespace,
 		WebsiteName:         website.Name,
-		RevisionName:        website.Status.ActiveRevision,
+		RevisionName:        revName,
 		Image:               image,
 		Env:                 env,
 		InjectionMode:       string(inj.Mode),
