@@ -1,3 +1,10 @@
+## [1.3.2](https://github.com/eliotstocker/WebappOperator/compare/v1.3.1...v1.3.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* decouple HTTP server and standby sync from leader election ([#3](https://github.com/eliotstocker/WebappOperator/issues/3)) ([3bee71f](https://github.com/eliotstocker/WebappOperator/commit/3bee71fa45b40848232180481565f8fde79cb883))
+
 ## [1.3.1](https://github.com/eliotstocker/WebappOperator/compare/v1.3.0...v1.3.1) (2026-12-08)
 
 
