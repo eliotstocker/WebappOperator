@@ -50,16 +50,8 @@ func (r *WebsiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, err
 	}
 
-	// 1. Handle Deletion & Finalizer
 	if !website.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(&website, websiteFinalizer) {
-			if r.Router != nil {
-				r.Router.RemoveWebsiteRoutes(website.Spec.Hostnames)
-			}
-			controllerutil.RemoveFinalizer(&website, websiteFinalizer)
-			return ctrl.Result{}, r.Update(ctx, &website)
-		}
-		return ctrl.Result{}, nil
+		return r.reconcileDeletion(ctx, &website)
 	}
 
 	if !controllerutil.ContainsFinalizer(&website, websiteFinalizer) {
@@ -69,49 +61,16 @@ func (r *WebsiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 
-	// 2. Compute revision name based on spec hash
-	revHash := computeSpecHash(website.Spec)
-	revName := fmt.Sprintf("%s-%s", website.Name, revHash[:8])
-
-	// 3. Ensure child WebsiteRevision exists
-	var revision webappv1alpha1.WebsiteRevision
-	err := r.Get(ctx, client.ObjectKey{Namespace: website.Namespace, Name: revName}, &revision)
-	if errors.IsNotFound(err) {
-		logger.Info("Creating new WebsiteRevision", "revision", revName)
-		revision = webappv1alpha1.WebsiteRevision{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      revName,
-				Namespace: website.Namespace,
-				OwnerReferences: []metav1.OwnerReference{
-					*metav1.NewControllerRef(&website, webappv1alpha1.GroupVersion.WithKind("Website")),
-				},
-			},
-			Spec: webappv1alpha1.WebsiteRevisionSpec{
-				WebsiteName:      website.Name,
-				Image:            website.Spec.Image,
-				Env:              website.Spec.Env,
-				Injection:        website.Spec.Injection,
-				ImagePullSecrets: website.Spec.ImagePullSecrets,
-			},
-			Status: webappv1alpha1.WebsiteRevisionStatus{
-				Phase: webappv1alpha1.RevisionPhasePending,
-			},
-		}
-		if err := r.Create(ctx, &revision); err != nil {
-			return ctrl.Result{}, err
-		}
-	} else if err != nil {
+	if err := r.ensureRevision(ctx, &website); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// 4. Reconcile Ingress if enabled
 	if website.Spec.Ingress != nil && website.Spec.Ingress.Enabled {
 		if err := r.reconcileIngress(ctx, &website); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 
-	// 5. Prune old WebsiteRevisions according to revisionHistoryLimit
 	limit := int32(3)
 	if website.Spec.RevisionHistoryLimit != nil {
 		limit = *website.Spec.RevisionHistoryLimit
@@ -120,7 +79,6 @@ func (r *WebsiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		logger.Error(err, "Failed to prune old revisions", "website", website.Name)
 	}
 
-	// 6. Update router if active revision exists
 	if website.Status.ActiveRevision != "" && r.Router != nil {
 		target := buildRouteTarget(ctx, r.Client, &website)
 		r.Router.SetWebsiteRoutes(website.Spec.Hostnames, target)
@@ -129,70 +87,51 @@ func (r *WebsiteReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return ctrl.Result{}, nil
 }
 
-func (r *WebsiteReconciler) reconcileIngress(ctx context.Context, website *webappv1alpha1.Website) error {
-	ingressName := fmt.Sprintf("%s-ingress", website.Name)
-	pathType := networkingv1.PathTypePrefix
-	servicePort := r.ServicePort
-	if servicePort == 0 {
-		servicePort = 80
+func (r *WebsiteReconciler) reconcileDeletion(ctx context.Context, website *webappv1alpha1.Website) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(website, websiteFinalizer) {
+		return ctrl.Result{}, nil
 	}
-	serviceName := r.ServiceName
-	if serviceName == "" {
-		serviceName = "webapp-operator"
+	if r.Router != nil {
+		r.Router.RemoveWebsiteRoutes(website.Spec.Hostnames)
+	}
+	controllerutil.RemoveFinalizer(website, websiteFinalizer)
+	return ctrl.Result{}, r.Update(ctx, website)
+}
+
+func (r *WebsiteReconciler) ensureRevision(ctx context.Context, website *webappv1alpha1.Website) error {
+	revHash := computeSpecHash(website.Spec)
+	revName := fmt.Sprintf("%s-%s", website.Name, revHash[:8])
+
+	var revision webappv1alpha1.WebsiteRevision
+	err := r.Get(ctx, client.ObjectKey{Namespace: website.Namespace, Name: revName}, &revision)
+	if err == nil {
+		return nil
+	}
+	if !errors.IsNotFound(err) {
+		return err
 	}
 
-	var rules []networkingv1.IngressRule
-	for _, host := range website.Spec.Hostnames {
-		rules = append(rules, networkingv1.IngressRule{
-			Host: host,
-			IngressRuleValue: networkingv1.IngressRuleValue{
-				HTTP: &networkingv1.HTTPIngressRuleValue{
-					Paths: []networkingv1.HTTPIngressPath{
-						{
-							Path:     "/",
-							PathType: &pathType,
-							Backend: networkingv1.IngressBackend{
-								Service: &networkingv1.IngressServiceBackend{
-									Name: serviceName,
-									Port: networkingv1.ServiceBackendPort{
-										Number: servicePort,
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		})
-	}
-
-	desired := &networkingv1.Ingress{
+	log.FromContext(ctx).Info("Creating new WebsiteRevision", "revision", revName)
+	revision = webappv1alpha1.WebsiteRevision{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        ingressName,
-			Namespace:   website.Namespace,
-			Annotations: website.Spec.Ingress.Annotations,
+			Name:      revName,
+			Namespace: website.Namespace,
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(website, webappv1alpha1.GroupVersion.WithKind("Website")),
 			},
 		},
-		Spec: networkingv1.IngressSpec{
-			IngressClassName: website.Spec.Ingress.ClassName,
-			TLS:              website.Spec.Ingress.TLS,
-			Rules:            rules,
+		Spec: webappv1alpha1.WebsiteRevisionSpec{
+			WebsiteName:      website.Name,
+			Image:            website.Spec.Image,
+			Env:              website.Spec.Env,
+			Injection:        website.Spec.Injection,
+			ImagePullSecrets: website.Spec.ImagePullSecrets,
+		},
+		Status: webappv1alpha1.WebsiteRevisionStatus{
+			Phase: webappv1alpha1.RevisionPhasePending,
 		},
 	}
-
-	var existing networkingv1.Ingress
-	err := r.Get(ctx, client.ObjectKey{Namespace: website.Namespace, Name: ingressName}, &existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	} else if err != nil {
-		return err
-	}
-
-	existing.Spec = desired.Spec
-	existing.Annotations = desired.Annotations
-	return r.Update(ctx, &existing)
+	return r.Create(ctx, &revision)
 }
 
 func (r *WebsiteReconciler) pruneOldRevisions(ctx context.Context, website *webappv1alpha1.Website, limit int32) error {
@@ -201,19 +140,16 @@ func (r *WebsiteReconciler) pruneOldRevisions(ctx context.Context, website *weba
 		return err
 	}
 
-	// Filter revisions belonging to this website
 	var owned []webappv1alpha1.WebsiteRevision
 	for _, rev := range revList.Items {
 		if rev.Spec.WebsiteName == website.Name {
 			owned = append(owned, rev)
 		}
 	}
-
 	if int32(len(owned)) <= limit {
 		return nil
 	}
 
-	// Sort oldest first
 	sort.Slice(owned, func(i, j int) bool {
 		return owned[i].CreationTimestamp.Before(&owned[j].CreationTimestamp)
 	})
@@ -221,11 +157,9 @@ func (r *WebsiteReconciler) pruneOldRevisions(ctx context.Context, website *weba
 	excess := int32(len(owned)) - limit
 	for i := 0; i < len(owned) && excess > 0; i++ {
 		rev := owned[i]
-		// Never prune the active revision
 		if rev.Name == website.Status.ActiveRevision {
 			continue
 		}
-
 		if err := r.Delete(ctx, &rev); err == nil {
 			excess--
 			if r.CacheManager != nil {
