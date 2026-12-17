@@ -65,7 +65,6 @@ func NewRouter(cm cache.Manager) *Router {
 	}
 }
 
-
 // SetWebsiteRoutes registers or updates all hostnames for a specific website.
 func (rt *Router) SetWebsiteRoutes(hostnames []string, target RouteTarget) {
 	target.compiledSecurity = CompileSecurity(target.Security)
@@ -88,53 +87,23 @@ func (rt *Router) RemoveWebsiteRoutes(hostnames []string) {
 
 // ServeHTTP handles static file serving, config injection, and SPA fallback.
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	host := r.Host
-	if colonIdx := strings.IndexByte(host, ':'); colonIdx != -1 {
-		host = host[:colonIdx]
-	}
-
-	rt.mu.RLock()
-	target, exists := rt.hosts[host]
-	rt.mu.RUnlock()
-
+	host := stripPort(r.Host)
+	target, exists := rt.lookupHost(host)
 	if !exists {
 		http.Error(w, fmt.Sprintf("no website configured for host %q", host), http.StatusNotFound)
 		return
 	}
 
-	configPath := injection.CleanPath(target.ConfigPath)
-	versionPath := target.EffectiveVersionPath()
-	pollInterval := target.EffectivePollInterval()
-
-	// 1. Dynamic Config Endpoint (/_config.js)
-	if (target.InjectionMode == "endpoint" || target.InjectionMode == "both" || target.InjectionMode == "") && r.URL.Path == configPath {
-		js, err := injection.GenerateConfigJS(target.Env, target.RevisionName, pollInterval, versionPath)
-		if err != nil {
-			http.Error(w, "failed to generate runtime config", http.StatusInternalServerError)
-			return
-		}
-		target.compiledSecurity.Apply(w, "")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(js)
+	if isEndpointConfigMode(target.InjectionMode) && r.URL.Path == injection.CleanPath(target.ConfigPath) {
+		rt.serveConfigJS(w, target)
 		return
 	}
 
-	// 2. Active Version Endpoint (/_version or custom path)
-	if r.URL.Path == versionPath {
-		target.compiledSecurity.Apply(w, "")
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"version": target.RevisionName,
-			"image":   target.Image,
-		})
+	if r.URL.Path == target.EffectiveVersionPath() {
+		rt.serveVersion(w, target)
 		return
 	}
 
-	// 3. Resolve on-disk directory
 	dir := rt.cacheManager.RevisionDir(target.Namespace, target.WebsiteName, target.RevisionName)
 	if !rt.cacheManager.IsCached(target.Namespace, target.WebsiteName, target.RevisionName) {
 		http.Error(w, "revision assets not yet warmed on this replica", http.StatusServiceUnavailable)
@@ -143,34 +112,88 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	relPath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
 	filePath := filepath.Join(dir, relPath)
-
-	// Check if requested path points to an actual file on disk
-	stat, err := os.Stat(filePath)
-	if err == nil && !stat.IsDir() {
-		target.compiledSecurity.Apply(w, "")
-		// Immutable assets caching
-		if strings.HasPrefix(relPath, "assets/") || isImmutableAsset(relPath) {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-		}
-		http.ServeFile(w, r, filePath)
+	if stat, err := os.Stat(filePath); err == nil && !stat.IsDir() {
+		serveStaticFile(w, r, target, filePath, relPath)
 		return
 	}
 
-	// 4. SPA Fallback: Serve bot page for matching crawlers, otherwise index.html
-	if target.compiledBotPage != nil && target.compiledBotPage.IsBot(r.UserAgent()) {
-		botPath := filepath.Join(dir, target.compiledBotPage.File())
-		if botBytes, err := os.ReadFile(botPath); err == nil {
-			w.Header().Add("Vary", "User-Agent")
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(botBytes)
-			return
-		}
+	if serveBotPage(w, r, target, dir) {
+		return
 	}
 
+	serveIndexHTML(w, target, dir)
+}
+
+func stripPort(host string) string {
+	if colonIdx := strings.IndexByte(host, ':'); colonIdx != -1 {
+		return host[:colonIdx]
+	}
+	return host
+}
+
+func (rt *Router) lookupHost(host string) (RouteTarget, bool) {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	target, exists := rt.hosts[host]
+	return target, exists
+}
+
+func isEndpointConfigMode(mode string) bool {
+	return mode == "endpoint" || mode == "both" || mode == ""
+}
+
+func (rt *Router) serveConfigJS(w http.ResponseWriter, target RouteTarget) {
+	js, err := injection.GenerateConfigJS(target.Env, target.RevisionName, target.EffectivePollInterval(), target.EffectiveVersionPath())
+	if err != nil {
+		http.Error(w, "failed to generate runtime config", http.StatusInternalServerError)
+		return
+	}
+	target.compiledSecurity.Apply(w, "")
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(js)
+}
+
+func (rt *Router) serveVersion(w http.ResponseWriter, target RouteTarget) {
+	target.compiledSecurity.Apply(w, "")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"version": target.RevisionName,
+		"image":   target.Image,
+	})
+}
+
+func serveStaticFile(w http.ResponseWriter, r *http.Request, target RouteTarget, filePath, relPath string) {
+	target.compiledSecurity.Apply(w, "")
+	if strings.HasPrefix(relPath, "assets/") || isImmutableAsset(relPath) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+	}
+	http.ServeFile(w, r, filePath)
+}
+
+func serveBotPage(w http.ResponseWriter, r *http.Request, target RouteTarget, dir string) bool {
+	if target.compiledBotPage == nil || !target.compiledBotPage.IsBot(r.UserAgent()) {
+		return false
+	}
+	botPath := filepath.Join(dir, target.compiledBotPage.File())
+	botBytes, err := os.ReadFile(botPath)
+	if err != nil {
+		return false
+	}
+	w.Header().Add("Vary", "User-Agent")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(botBytes)
+	return true
+}
+
+func serveIndexHTML(w http.ResponseWriter, target RouteTarget, dir string) {
 	indexPath := filepath.Join(dir, "index.html")
 	indexBytes, err := os.ReadFile(indexPath)
 	if err != nil {
@@ -178,10 +201,9 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Inject inline script if enabled
 	var inlineScriptHash string
 	if target.InjectionMode == "inline" || target.InjectionMode == "both" {
-		injected, scriptHash, err := injection.InjectInlineScriptWithHash(indexBytes, target.Env, target.RevisionName, pollInterval, versionPath)
+		injected, scriptHash, err := injection.InjectInlineScriptWithHash(indexBytes, target.Env, target.RevisionName, target.EffectivePollInterval(), target.EffectiveVersionPath())
 		if err == nil {
 			indexBytes = injected
 			inlineScriptHash = scriptHash

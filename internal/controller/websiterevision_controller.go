@@ -155,32 +155,11 @@ func (r *WebsiteRevisionReconciler) activeGatewayPods(ctx context.Context) map[s
 }
 
 func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, revision *webappv1alpha1.WebsiteRevision) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-
 	activePods := r.activeGatewayPods(ctx)
-
-	// Get pods that reported ready for this revision
 	syncedPods := r.Tracker.GetReadyPods(revision.Namespace, revision.Name)
 	sort.Strings(syncedPods)
-	syncedSet := make(map[string]struct{}, len(syncedPods))
-	for _, p := range syncedPods {
-		syncedSet[p] = struct{}{}
-	}
 
-	// Determine if Active Pods ⊆ Synced Pods
-	allSynced := true
-	if len(activePods) > 0 {
-		for pod := range activePods {
-			if _, ok := syncedSet[pod]; !ok {
-				allSynced = false
-				break
-			}
-		}
-	} else {
-		// Single replica / local dev fallback
-		allSynced = len(syncedPods) > 0
-	}
-
+	allSynced := allPodsSynced(activePods, syncedPods)
 	desiredPhase := revision.Status.Phase
 	if allSynced {
 		desiredPhase = webappv1alpha1.RevisionPhaseActive
@@ -199,24 +178,8 @@ func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, 
 		}
 	}
 
-	// If revision is now active, update parent Website status and router
 	if allSynced {
-		var website webappv1alpha1.Website
-		if err := r.Get(ctx, client.ObjectKey{Namespace: revision.Namespace, Name: revision.Spec.WebsiteName}, &website); err == nil {
-			if website.Status.ActiveRevision != revision.Name {
-				logger.Info("Promoting revision to Active", "website", website.Name, "revision", revision.Name)
-				website.Status.ActiveRevision = revision.Name
-				website.Status.ActiveImage = revision.Spec.Image
-				website.Status.Phase = webappv1alpha1.WebsitePhaseReady
-				_ = r.Status().Update(ctx, &website)
-			}
-
-			// Immediately update in-memory router routes
-			if r.Router != nil {
-				target := newRouteTarget(&website, revision.Name, revision.Spec.Image, revision.Spec.Env, revision.Spec.Injection)
-				r.Router.SetWebsiteRoutes(website.Spec.Hostnames, target)
-			}
-		}
+		r.promoteWebsite(ctx, revision)
 		return ctrl.Result{}, nil
 	}
 
@@ -225,6 +188,41 @@ func (r *WebsiteRevisionReconciler) reconcileLeaderRollout(ctx context.Context, 
 	}
 
 	return ctrl.Result{}, nil
+}
+
+func allPodsSynced(activePods map[string]struct{}, syncedPods []string) bool {
+	if len(activePods) == 0 {
+		// Single replica / local dev fallback
+		return len(syncedPods) > 0
+	}
+	syncedSet := make(map[string]struct{}, len(syncedPods))
+	for _, p := range syncedPods {
+		syncedSet[p] = struct{}{}
+	}
+	for pod := range activePods {
+		if _, ok := syncedSet[pod]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *WebsiteRevisionReconciler) promoteWebsite(ctx context.Context, revision *webappv1alpha1.WebsiteRevision) {
+	var website webappv1alpha1.Website
+	if err := r.Get(ctx, client.ObjectKey{Namespace: revision.Namespace, Name: revision.Spec.WebsiteName}, &website); err != nil {
+		return
+	}
+	if website.Status.ActiveRevision != revision.Name {
+		log.FromContext(ctx).Info("Promoting revision to Active", "website", website.Name, "revision", revision.Name)
+		website.Status.ActiveRevision = revision.Name
+		website.Status.ActiveImage = revision.Spec.Image
+		website.Status.Phase = webappv1alpha1.WebsitePhaseReady
+		_ = r.Status().Update(ctx, &website)
+	}
+	if r.Router != nil {
+		target := newRouteTarget(&website, revision.Name, revision.Spec.Image, revision.Spec.Env, revision.Spec.Injection)
+		r.Router.SetWebsiteRoutes(website.Spec.Hostnames, target)
+	}
 }
 
 func (r *WebsiteRevisionReconciler) SetupWithManager(mgr ctrl.Manager) error {

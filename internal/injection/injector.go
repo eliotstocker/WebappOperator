@@ -31,14 +31,18 @@ func GenerateConfigJS(env map[string]string, version string, pollIntervalSeconds
 	if version != "" {
 		versionJSON, _ := json.Marshal(version)
 		buf.WriteString(fmt.Sprintf("window.__APP_VERSION__ = %s;\n", string(versionJSON)))
+		if pollIntervalSeconds > 0 {
+			buf.WriteString(watcherScript(string(versionJSON), CleanVersionPath(versionPath), pollIntervalSeconds))
+		}
 	}
 
-	if pollIntervalSeconds > 0 && version != "" {
-		pollMs := int64(pollIntervalSeconds) * 1000
-		versionJSON, _ := json.Marshal(version)
-		vPath := CleanVersionPath(versionPath)
-		vPathJSON, _ := json.Marshal(vPath)
-		buf.WriteString(fmt.Sprintf(`(function() {
+	return buf.Bytes(), nil
+}
+
+func watcherScript(versionJSON, versionPath string, pollIntervalSeconds int32) string {
+	pollMs := int64(pollIntervalSeconds) * 1000
+	vPathJSON, _ := json.Marshal(versionPath)
+	return fmt.Sprintf(`(function() {
   if (typeof window === "undefined" || window.__WEBAPP_WATCHER_INIT__) return;
   window.__WEBAPP_WATCHER_INIT__ = true;
   var currentVersion = %s;
@@ -73,10 +77,7 @@ func GenerateConfigJS(env map[string]string, version string, pollIntervalSeconds
   }
   setInterval(checkVersion, pollIntervalMs);
 })();
-`, string(versionJSON), pollMs, string(vPathJSON)))
-	}
-
-	return buf.Bytes(), nil
+`, versionJSON, pollMs, string(vPathJSON))
 }
 
 // InjectInlineScript injects a <script id="__ENV__"> tag immediately before the closing </head> tag.
@@ -101,7 +102,6 @@ func InjectInlineScriptWithHash(html []byte, env map[string]string, version stri
 
 	scriptTag := fmt.Sprintf("<script id=\"__ENV__\">%s</script>\n", scriptBody)
 
-	// Insert before closing </head> tag if present
 	lower := bytes.ToLower(html)
 	if idx := bytes.Index(lower, []byte("</head>")); idx != -1 {
 		res := make([]byte, 0, len(html)+len(scriptTag))
@@ -111,7 +111,6 @@ func InjectInlineScriptWithHash(html []byte, env map[string]string, version stri
 		return res, cspHash, nil
 	}
 
-	// Fallback: prepend script tag
 	res := make([]byte, 0, len(html)+len(scriptTag))
 	res = append(res, scriptTag...)
 	res = append(res, html...)
@@ -120,21 +119,18 @@ func InjectInlineScriptWithHash(html []byte, env map[string]string, version stri
 
 // CleanPath normalizes the configured config endpoint path.
 func CleanPath(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return "/_config.js"
-	}
-	if !strings.HasPrefix(path, "/") {
-		return "/" + path
-	}
-	return path
+	return cleanEndpointPath(path, "/_config.js")
 }
 
 // CleanVersionPath normalizes the configured version endpoint path, defaulting to "/_version".
 func CleanVersionPath(path string) string {
+	return cleanEndpointPath(path, "/_version")
+}
+
+func cleanEndpointPath(path, fallback string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return "/_version"
+		return fallback
 	}
 	if !strings.HasPrefix(path, "/") {
 		return "/" + path
