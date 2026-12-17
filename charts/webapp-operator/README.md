@@ -10,7 +10,10 @@ Installs the `webapp-operator` controller and shared HTTP static serving gateway
 ## Installing the Chart
 
 ```bash
-# Install directly from local chart directory
+# Install from GitHub Container Registry (OCI)
+helm install webapp-operator oci://ghcr.io/eliotstocker/charts/webapp-operator -n webapp-system --create-namespace
+
+# Or install directly from local chart directory
 helm install webapp-operator ./charts/webapp-operator -n webapp-system --create-namespace
 ```
 

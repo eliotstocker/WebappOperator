@@ -46,6 +46,12 @@ jobs:
             print "SUCCESS: Coverage threshold met (" cov "%)"
           }'
 
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint Helm Chart
+        run: helm lint charts/webapp-operator
+
   release:
     name: Semantic Release
     needs: test
@@ -74,6 +80,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Log in Helm to GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Run Semantic Release
         uses: cycjimmy/semantic-release-action@v4
