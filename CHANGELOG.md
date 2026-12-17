@@ -1,3 +1,10 @@
+## [1.3.3](https://github.com/eliotstocker/WebappOperator/compare/v1.3.2...v1.3.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **ci:** publish helm chart to ghcr on release ([c0c1987](https://github.com/eliotstocker/WebappOperator/commit/c0c1987597af1f82e6c24801719122a8b20314f5))
+
 ## [1.3.2](https://github.com/eliotstocker/WebappOperator/compare/v1.3.1...v1.3.2) (2026-12-16)
 
 
